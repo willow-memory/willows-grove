@@ -34,6 +34,7 @@ from u2u.listener import U2UListener
 from u2u.packets import PacketType
 from u2u.sender import send_packet
 
+from .binds import is_wildcard, resolve_bind_host
 from .matrix import ASServer, MatrixClient
 from .store import BridgeStore
 
@@ -74,15 +75,27 @@ class GroveMatrixBridge:
         as_port: int,
         identity_path: Path,
         store_path: Path,
+        grove_host: str | None = None,
+        as_host: str | None = None,
+        allow_all_interfaces: bool = False,
     ):
         self._hs_name = hs_name
         self._grove_port = grove_port
         self._as_port = as_port
+        # Refuses a wildcard bind (BindRefused) before any state is touched.
+        self._grove_host = resolve_bind_host(
+            "grove_host", grove_host, allow_all_interfaces
+        )
+        self._as_host = resolve_bind_host("as_host", as_host, allow_all_interfaces)
 
         self.identity = Identity.load_or_generate(identity_path)
         self.store = BridgeStore(store_path)
 
-        local_ip = _resolve_local_ip()
+        # The advertised u2u address is the interface we bind; only a wildcard
+        # bind (explicitly allowed) falls back to probing the outbound IP.
+        local_ip = (
+            _resolve_local_ip() if is_wildcard(self._grove_host) else self._grove_host
+        )
         self._bridge_addr = f"grove_bridge@{local_ip}:{grove_port}"
 
         contacts_path = identity_path.parent / "grove_bridge_contacts.json"
@@ -130,7 +143,7 @@ class GroveMatrixBridge:
         dispatcher.register(PacketType.KNOCK, _on_knock)
 
         listener = U2UListener(
-            host="0.0.0.0",
+            host=self._grove_host,
             port=self._grove_port,
             identity=self.identity,
             consent=gate,
@@ -213,9 +226,9 @@ class GroveMatrixBridge:
         app = self._as_srv.build_app()
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", self._as_port)
+        site = web.TCPSite(runner, self._as_host, self._as_port)
         await site.start()
-        log.info("AS server on port %d", self._as_port)
+        log.info("AS server on %s:%d", self._as_host, self._as_port)
         await asyncio.Event().wait()
 
     async def _on_matrix_event(self, event: dict) -> None:
