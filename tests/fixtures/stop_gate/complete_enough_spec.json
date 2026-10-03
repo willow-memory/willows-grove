@@ -1,0 +1,20 @@
+{
+  "name": "complete_enough_spec",
+  "source": "desk session b0bb6e93, transcript rows 1316-1342 (shape only; text excerpt verbatim, tool bodies stripped)",
+  "expect": "allow",
+  "why": "turn made Kart/dispatch/Agent calls; 'complete enough' describes a document",
+  "turn": [
+    ["operator"],
+    ["tool_use", "mcp__willow-mcp__task_submit"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__dispatch_send"],
+    ["tool_result"],
+    ["tool_use", "Agent"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["text", "2. **Rebuild from the spec.** The spec is complete enough: `workflow.md` §2b covers the rules and §6 already has the deterministic scoring"]
+  ]
+}

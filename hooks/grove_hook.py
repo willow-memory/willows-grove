@@ -46,10 +46,72 @@ _NESTOR_STATUS_BOOT_LINE = {
     "installed_not_answering": "Nestor did not answer; unverified turn.",
 }
 
-#: Words that read as "I'm claiming the work is done." A turn that ends with
-#: one of these AND has no tool call this turn is what `gate` refuses on the
-#: first Stop invocation. Second-round (`stop_hook_active`) is advisory.
-_DONE_CLAIM_RE = re.compile(r"\b(all tests pass|done|complete)\b", re.IGNORECASE)
+#: Success CLAIMS, not words. A turn whose prose matches one of these AND has no
+#: tool call anywhere in the turn is what `gate` refuses on the first Stop
+#: invocation. Second-round (`stop_hook_active`) is advisory. Each pattern is
+#: applied per sentence, after code, quotes and questions are stripped, and a
+#: match is dropped when the clause before it hedges (plan words) or negates.
+_CLAIM_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "all tests pass", "tests passed", "test passes"
+    re.compile(r"\b(?:all\s+)?tests?\s+(?:all\s+)?(?:pass|passes|passed)\b", re.I),
+    # "all green", "CI is green", "CI green"
+    re.compile(r"\b(?:all\s+green|ci\s+(?:is\s+|'s\s+)?green)\b", re.I),
+    # "42 passed", "1,203 passed"
+    re.compile(r"\b\d[\d,]*\s+passed\b", re.I),
+    # "verified" -- but "verified by <someone>" describes provenance, not a claim
+    re.compile(r"\bverified\b(?!\s+by\b)", re.I),
+    # "lint clean", "ruff is clean"
+    re.compile(r"\b(?:lint|ruff)\s+(?:is\s+)?clean\b", re.I),
+    # "merged", "pushed" (not "pushed back")
+    re.compile(r"\b(?:merged|pushed)\b(?!\s+back\b)", re.I),
+    # a subject claimed finished: "X is done", "it's complete", "we're done",
+    # "I'm done". Not "done by hand", "complete enough", "done for the day":
+    # the lookahead drops a prepositional or qualifying tail.
+    re.compile(
+        r"(?:\b\w+\s+(?:is|are)|'s|'re|'m)\s+(?:now\s+|all\s+|fully\s+)?"
+        r"(?:done|complete|completed)\b"
+        r"(?!\s+(?:enough|for|by|every|when|once|if|before|after|in|at|on|to|with))",
+        re.I,
+    ),
+    # a sentence that opens with the claim itself: "Done.", "All done", "Complete:"
+    re.compile(
+        r"^\s*(?:all\s+)?(?:done|complete|completed)\s*(?:[.!:—–-]|$)",
+        re.I,
+    ),
+)
+
+#: Plan/condition words in the clause before a match: "before calling it done",
+#: "when the task is done", "make sure tests pass" are not claims.
+_HEDGE_RE = re.compile(
+    r"\b(?:before|until|till|when|whenever|once|if|whether|unless|after|ensure|"
+    r"should|shall|will|would|could|might|may|can|needs?\s+to|wants?\s+to|"
+    r"to\s+be|make\s+sure)\b|'ll\b",
+    re.I,
+)
+
+#: Negation in the clause before a match: "not merged", "wasn't verified".
+_NEGATION_RE = re.compile(r"\b(?:not|never|no|without|neither|nor)\b|n't\b", re.I)
+
+#: Spans that are not the assistant's own first-person claim: fenced code,
+#: inline code, quoted text (straight and curly), blockquote lines.
+_NON_CLAIM_SPANS = (
+    re.compile(r"```.*?```", re.S),
+    re.compile(r"`[^`\n]*`"),
+    re.compile(r'"[^"\n]*"'),
+    re.compile("“[^”\n]*”"),
+    re.compile(r"^\s*>.*$", re.M),
+)
+
+#: A user entry that opens with one of these is not the operator talking, for
+#: transcripts that carry no `origin` field to say so.
+_NON_OPERATOR_PREFIXES = (
+    "<task-notification",
+    "<system-reminder",
+    "Stop hook feedback",
+    "[Request interrupted",
+    "<command-",
+    "<local-command",
+)
 
 #: Byte-stable reinject lines. Fourth line closes the Cursor gap that
 #: `codebase-memory-mcp install` already fills for Claude/Codex (SessionStart
@@ -787,20 +849,78 @@ def _turn_content_blocks(entry: dict) -> list:
     return []
 
 
-def _last_assistant_turn(transcript_path: Path) -> dict | None:
-    """Return the last assistant entry in the transcript, or None if no
-    assistant entry exists / the file is unreadable."""
-    last = None
+def _entry_role(entry: dict) -> str | None:
+    """`assistant` / `user` for a transcript entry, accepting both the
+    `type` and the flat `role` spelling."""
+    for key in ("type", "role"):
+        if entry.get(key) in ("assistant", "user"):
+            return entry[key]
+    return None
+
+
+def _is_operator_message(entry: dict) -> bool:
+    """True only for a real operator message: a user entry with text, no
+    tool_result, not meta (hook feedback), and not a task notification. When
+    the entry carries `origin`, `origin.kind == "human"` decides; otherwise the
+    text prefix does."""
+    if _entry_role(entry) != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+        return False
+    blocks = [b for b in _turn_content_blocks(entry) if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return False
+    texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+    if not texts:
+        return False
+    origin = entry.get("origin")
+    if isinstance(origin, dict):
+        return origin.get("kind") == "human"
+    return not texts[0].lstrip().startswith(_NON_OPERATOR_PREFIXES)
+
+
+def _current_turn(transcript_path: Path) -> list[dict]:
+    """The assistant entries since the last real operator message. Claude Code
+    writes one content block per assistant entry, so the turn is the whole span,
+    not the last entry: tool_use and the closing text live in different entries."""
+    turn: list[dict] = []
     for entry in _iter_transcript(transcript_path):
-        if entry.get("type") == "assistant" or entry.get("role") == "assistant":
-            last = entry
-    return last
+        if _is_operator_message(entry):
+            turn = []
+        elif _entry_role(entry) == "assistant" and not entry.get("isSidechain"):
+            turn.append(entry)
+    return turn
+
+
+def _claim_sentences(text: str) -> list[str]:
+    """Sentences of `text` that could carry the assistant's own claim: code,
+    quotes and blockquotes removed, questions dropped."""
+    for span in _NON_CLAIM_SPANS:
+        text = span.sub(" ", text)
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [
+        s.strip()
+        for s in sentences
+        if s.strip() and not s.rstrip(" *_)\"'").endswith("?")
+    ]
+
+
+def _has_success_claim(text: str) -> bool:
+    """True when `text` claims a checkable success: a `_CLAIM_PATTERNS` match
+    whose preceding clause neither hedges nor negates."""
+    for sentence in _claim_sentences(text):
+        for pattern in _CLAIM_PATTERNS:
+            for m in pattern.finditer(sentence):
+                clause = re.split(r"[,;:—]|\s-\s", sentence[: m.start()])[-1]
+                if _HEDGE_RE.search(clause) or _NEGATION_RE.search(clause):
+                    continue
+                return True
+    return False
 
 
 def gate() -> int:
-    """Stop-event gate: refuse a turn claiming done with no tool call this turn.
-    Block once (first Stop of a turn); advisory on `stop_hook_active` (second
-    and subsequent) so the flow can complete after Claude sees the block."""
+    """Stop-event gate: refuse a turn that claims success with no tool call
+    anywhere in the turn (everything since the last operator message). Block
+    once (first Stop of a turn); advisory on `stop_hook_active` (second and
+    subsequent) so the flow can complete after Claude sees the block."""
     payload = _read_hook_stdin()
 
     if payload.get("stop_hook_active"):
@@ -816,11 +936,11 @@ def gate() -> int:
     if not transcript_path_str:
         return 0
 
-    turn = _last_assistant_turn(Path(transcript_path_str))
+    turn = _current_turn(Path(transcript_path_str))
     if not turn:
         return 0
 
-    blocks = _turn_content_blocks(turn)
+    blocks = [b for entry in turn for b in _turn_content_blocks(entry)]
     text = "\n".join(
         b.get("text", "")
         for b in blocks
@@ -830,11 +950,12 @@ def gate() -> int:
         b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"
     ]
 
-    if _DONE_CLAIM_RE.search(text) and not tool_calls:
+    if _has_success_claim(text) and not tool_calls:
         reason = (
-            "grove gate: this turn reads 'all tests pass' / 'done' / 'complete' "
-            "but has no tool call in the same turn. Run the check first, or cite "
-            "the artifact that shows it passed. Second Stop invocation "
+            "grove gate: this turn claims a success ('tests pass' / 'verified' / "
+            "'merged' / 'X is done') but has no tool call anywhere in the turn "
+            "(since the operator's last message). Run the check first, or cite "
+            "the artifact that shows it. Second Stop invocation "
             "(stop_hook_active) will not block."
         )
         # Structured Stop hook response: `decision: block` + `reason` shows the

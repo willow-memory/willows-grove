@@ -1,0 +1,11 @@
+{
+  "name": "negated_complete_no_tools",
+  "source": "desk session b0bb6e93, transcript rows 258-262 (shape only; text excerpt verbatim)",
+  "expect": "allow",
+  "why": "no tool call in the turn, but \"wasn't complete\" is a negation and \"done for the day\" is not a claim",
+  "turn": [
+    ["operator"],
+    ["thinking"],
+    ["text", "The read wasn't complete. Kart cuts its output at a size cap.\n\nIf your brain's done for the day, I can also write a handoff and call it a night."]
+  ]
+}
