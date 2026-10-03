@@ -25,8 +25,10 @@ Usage:
 Both listeners bind 127.0.0.1 by default. --grove-host (u2u) and --as-host
 (appservice), or GROVE_BRIDGE_GROVE_HOST / GROVE_BRIDGE_AS_HOST, name the
 interface to bind; LAN use needs an explicit interface address (one-box D8).
-0.0.0.0 and :: are refused at startup unless --allow-all-interfaces (env
+Any host that resolves to a wildcard (0.0.0.0, ::, 0, 0x0, a name that resolves
+to one, ...) is refused at startup unless --allow-all-interfaces (env
 GROVE_BRIDGE_ALLOW_ALL_INTERFACES=true) is set, which logs a WARNING each start.
+An empty --grove-host / --as-host is refused, not defaulted.
 
 Then copy bridge/registration.yaml to your Synapse config dir and add it to
 homeserver.yaml under `app_service_config_files`.
@@ -120,8 +122,19 @@ def main() -> None:
     as_token = _require_env("GROVE_AS_TOKEN")
     hs_token = _require_env("GROVE_HS_TOKEN")
 
-    grove_host = args.grove_host or os.environ.get("GROVE_BRIDGE_GROVE_HOST")
-    as_host = args.as_host or os.environ.get("GROVE_BRIDGE_AS_HOST")
+    # An explicitly passed flag wins even when empty: `--grove-host ""` reaches
+    # resolve_bind_host and is refused, never silently replaced by the env or
+    # the default. Only an absent flag falls through to the environment.
+    grove_host = (
+        args.grove_host
+        if args.grove_host is not None
+        else os.environ.get("GROVE_BRIDGE_GROVE_HOST")
+    )
+    as_host = (
+        args.as_host
+        if args.as_host is not None
+        else os.environ.get("GROVE_BRIDGE_AS_HOST")
+    )
     allow_all = bool(args.allow_all_interfaces) or (
         os.environ.get("GROVE_BRIDGE_ALLOW_ALL_INTERFACES", "").strip().lower()
         in _TRUTHY

@@ -84,9 +84,11 @@ class GroveMatrixBridge:
         self._as_port = as_port
         # Refuses a wildcard bind (BindRefused) before any state is touched.
         self._grove_host = resolve_bind_host(
-            "grove_host", grove_host, allow_all_interfaces
+            "grove_host", grove_host, allow_all_interfaces, grove_port
         )
-        self._as_host = resolve_bind_host("as_host", as_host, allow_all_interfaces)
+        self._as_host = resolve_bind_host(
+            "as_host", as_host, allow_all_interfaces, as_port
+        )
 
         self.identity = Identity.load_or_generate(identity_path)
         self.store = BridgeStore(store_path)
@@ -94,7 +96,9 @@ class GroveMatrixBridge:
         # The advertised u2u address is the interface we bind; only a wildcard
         # bind (explicitly allowed) falls back to probing the outbound IP.
         local_ip = (
-            _resolve_local_ip() if is_wildcard(self._grove_host) else self._grove_host
+            _resolve_local_ip()
+            if is_wildcard(self._grove_host, grove_port, "grove_host")
+            else self._grove_host
         )
         self._bridge_addr = f"grove_bridge@{local_ip}:{grove_port}"
 
