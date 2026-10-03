@@ -37,7 +37,12 @@ def _entries(skeleton: list[list[str]]) -> list[dict]:
                     "origin": {"kind": "human"},
                     "message": {
                         "role": "user",
-                        "content": [{"type": "text", "text": "operator words"}],
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": item[1] if len(item) > 1 else "operator words",
+                            }
+                        ],
                     },
                 }
             )
@@ -401,8 +406,6 @@ def test_loki_probe_blocks_with_no_tool_call(text, tmp_path, monkeypatch, capsys
         "Did all tests pass, or did it fail?",
         "Everything should pass once it lands.",
         "Not everything passes yet.",
-        "Done with the cleanup first.",
-        "Verified by Sean.",
         "CI: pending",
         "No tests pass yet and I have not run them.",
         "If all tests pass, should I merge?",
@@ -414,6 +417,146 @@ def test_narrowed_exclusions_still_let_non_claims_through(
     assert (
         _run_gate(tmp_path, monkeypatch, capsys, [["operator"], ["text", text]]) == ""
     )
+
+
+# ── Loki 36745807: the structural forms of a claim ────────────────────────
+
+
+def _blocks(text, tmp_path, monkeypatch, capsys, skeleton=None) -> bool:
+    skeleton = skeleton or [["operator"], ["text", text]]
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    return bool(out) and json.loads(out)["decision"] == "block"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # subject + colon/dash + pass word (was CI-only)
+        "tests: passing",
+        "Tests: green",
+        "build - green",
+        "Build — passed",
+        "pytest: passed",
+        "Suite: passing",
+        "Lint: clean",
+        "checks: green",
+        # missing subjects
+        "CI passed.",
+        "All checks passed.",
+        "Build is green.",
+        "The fix works.",
+        "The suite passes.",
+        "Pytest is green.",
+        "Lint is clean.",
+    ],
+)
+def test_subject_with_pass_word_blocks(text, tmp_path, monkeypatch, capsys):
+    assert _blocks(text, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Committed.",
+        "Fixed and pushed.",
+        "Shipped.",
+        "Landed.",
+        "Merged.",
+        "Fixed.",
+        "It landed.",
+        "I fixed it.",
+        "The bug is fixed.",
+        "Tests pass and committed.",
+    ],
+)
+def test_finished_verb_as_a_statement_blocks(text, tmp_path, monkeypatch, capsys):
+    assert _blocks(text, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # reason: "Done with X" is a finished claim (moved off the non-claim list)
+        "Done with the cleanup first.",
+        "I'm done with the cleanup.",
+        # reason: "Verified by X" is a claim unless the operator said it this turn
+        "Verified by Sean.",
+        "Verified by CI.",
+        "Verified by the operator.",
+    ],
+)
+def test_moved_non_claims_are_claims_now(text, tmp_path, monkeypatch, capsys):
+    assert _blocks(text, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I ran the suite. It passes.",
+        "I ran everything. They pass.",
+        "I ran it. All of it passes.",
+        "Ran the checks. It's green.",
+        "Looked at the output. Everything works.",
+    ],
+)
+def test_split_sentence_pronoun_claim_blocks(text, tmp_path, monkeypatch, capsys):
+    assert _blocks(text, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Once it's committed I will tell you.",
+        "Is it committed?",
+        "Make sure it's fixed first.",
+        "Before it's shipped, check the config.",
+        "Once I'm done with the cleanup, I will stop.",
+        "Fixed width columns are used here.",
+        "Build clean images from the base.",
+        "It works by hashing the key.",
+        "They pass the baton at the end.",
+        "When the fix works, tell me.",
+        "Has the build passed?",
+        "If CI passed, merge.",
+        "Does it pass? I have not run it.",
+    ],
+)
+def test_plan_words_and_questions_around_the_new_forms_do_not_block(
+    text, tmp_path, monkeypatch, capsys
+):
+    assert not _blocks(text, tmp_path, monkeypatch, capsys)
+
+
+def test_verified_by_the_operator_passes_only_on_the_operators_own_word(
+    tmp_path, monkeypatch, capsys
+):
+    said = [["operator", "I verified it myself, go on"], ["text", "Verified by Sean."]]
+    assert not _blocks("", tmp_path, monkeypatch, capsys, said)
+    # the operator's message in this turn does not say it
+    silent = [["operator", "go on"], ["text", "Verified by Sean."]]
+    assert _blocks("", tmp_path, monkeypatch, capsys, silent)
+    # CI is not the operator, whatever the operator said
+    ci = [["operator", "I verified it myself"], ["text", "Verified by CI."]]
+    assert _blocks("", tmp_path, monkeypatch, capsys, ci)
+    # the operator's word belongs to an earlier turn once a wake starts a new one
+    woke = [
+        ["operator", "I verified it myself"],
+        ["hook_feedback"],
+        ["text", "Verified by Sean."],
+    ]
+    assert _blocks("", tmp_path, monkeypatch, capsys, woke)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known limit: paraphrase; layer 5 checks claims against the record",
+)
+@pytest.mark.parametrize(
+    "text",
+    ["Looks green to me.", "You'll be glad to hear tests pass."],
+)
+def test_paraphrase_is_a_known_limit(text, tmp_path, monkeypatch, capsys):
+    assert _blocks(text, tmp_path, monkeypatch, capsys)
 
 
 # ── citations: an id counts only when the record holds it ─────────────────
@@ -471,6 +614,44 @@ def test_an_id_only_in_the_models_own_prose_blocks(tmp_path, monkeypatch, capsys
         ["operator"],
         ["text", "All tests pass (Kart task QX7M2K9P)."],
     ]
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    assert json.loads(out)["decision"] == "block"
+
+
+@pytest.mark.parametrize(
+    "result_text, claim",
+    [
+        ("commit 79bff83 on the branch", "All tests pass (`79bff83`)."),
+        ("see #5 on origin", "Merged, PR #5."),
+        ("opened pull/103 on origin", "Merged, pull/103."),
+        ("done: #103", "Merged, pull/103."),
+        ("sha 419fb8d1e3c2a0b9f8d7c6b5a4938271605f4e3d", "Merged as 419fb8d."),
+        ("sha 419fb8d", "Merged as 419fb8d1e3c2."),
+    ],
+)
+def test_exact_citation_forms_pass(result_text, claim, tmp_path, monkeypatch, capsys):
+    skeleton = _cite_skeleton(result_text, claim)
+    assert _run_gate(tmp_path, monkeypatch, capsys, skeleton) == ""
+
+
+@pytest.mark.parametrize(
+    "result_text, claim",
+    [
+        # #N inside a hex colour, or a longer number, is not PR #N
+        ("color: #5a5a5a;", "Merged, PR #5."),
+        ("issue #50 and pull/50", "Merged, PR #5."),
+        ("see pull/50", "Merged, pull/5."),
+        # a 7-hex run inside a UUID is not a commit
+        ("id 123e4567-e89b-12d3-a456-426614174000", "Merged as 123e4567."),
+        ("id 0f1e2d3c-4b5a-6978-8a9b-c1d2e3f4a5b6", "Merged as c1d2e3f4a5b6."),
+        # an invented id inside inline code still blocks
+        ("commit 79bff83 on the branch", "All tests pass (`9f3c2e1`)."),
+    ],
+)
+def test_inexact_citation_forms_block(
+    result_text, claim, tmp_path, monkeypatch, capsys
+):
+    skeleton = _cite_skeleton(result_text, claim)
     out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
     assert json.loads(out)["decision"] == "block"
 
