@@ -63,13 +63,31 @@ def _entries(skeleton: list[list[str]]) -> list[dict]:
                     },
                 }
             )
+        elif kind == "meta_resume":
+            out.append(
+                {
+                    "type": "user",
+                    "isMeta": True,
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Pick up where you left off."}
+                        ],
+                    },
+                }
+            )
         elif kind == "tool_result":
             out.append(
                 {
                     "type": "user",
                     "message": {
                         "role": "user",
-                        "content": [{"type": "tool_result", "content": ""}],
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "content": item[1] if len(item) > 1 else "",
+                            }
+                        ],
                     },
                 }
             )
@@ -207,18 +225,111 @@ def test_claim_backed_by_a_tool_call_earlier_in_the_turn_is_allowed(
     assert _run_gate(tmp_path, monkeypatch, capsys, skeleton) == ""
 
 
-def test_tool_call_before_a_notification_or_hook_feedback_still_counts(
+def test_tool_call_after_a_notification_or_hook_feedback_counts(
     tmp_path, monkeypatch, capsys
+):
+    skeleton = [
+        ["operator"],
+        ["task_notification"],
+        ["tool_use", "Bash"],
+        ["tool_result"],
+        ["hook_feedback"],
+        ["tool_use", "Bash"],
+        ["tool_result"],
+        ["text", "CI is green."],
+    ]
+    assert _run_gate(tmp_path, monkeypatch, capsys, skeleton) == ""
+
+
+# ── F3: a stretch with no operator message is its own turn ────────────────
+
+
+@pytest.mark.parametrize(
+    "boundary", ["task_notification", "hook_feedback", "meta_resume"]
+)
+def test_tool_call_before_a_no_operator_boundary_does_not_back_a_claim(
+    boundary, tmp_path, monkeypatch, capsys
 ):
     skeleton = [
         ["operator"],
         ["tool_use", "Bash"],
         ["tool_result"],
-        ["task_notification"],
-        ["hook_feedback"],
+        [boundary],
         ["text", "CI is green."],
     ]
-    assert _run_gate(tmp_path, monkeypatch, capsys, skeleton) == ""
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_is_meta_alone_makes_a_boundary(tmp_path, monkeypatch, capsys):
+    # no origin, no compaction text, no notification prefix: only `isMeta` says
+    # this is the harness and not the operator.
+    skeleton = [
+        ["operator"],
+        ["tool_use", "Bash"],
+        ["tool_result"],
+        ["meta_resume"],
+        ["text", "Everything passes now."],
+    ]
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_compaction_summary_is_a_boundary_and_not_an_operator_message(
+    tmp_path, monkeypatch, capsys
+):
+    summary = {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": "This session is being continued from a previous conversation",
+        },
+    }
+    # even when it carries a human origin, a compaction summary is not the operator
+    flagged = {**summary, "origin": {"kind": "human"}}
+    assert not grove_hook._is_operator_message(summary)
+    assert not grove_hook._is_operator_message(flagged)
+    assert grove_hook._is_turn_boundary(summary)
+    assert grove_hook._is_turn_boundary(flagged)
+
+
+def test_a_tools_own_attachment_is_not_a_boundary():
+    skill = {
+        "type": "user",
+        "isMeta": True,
+        "sourceToolUseID": "toolu_x",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": "skill body"}],
+        },
+    }
+    assert not grove_hook._is_turn_boundary(skill)
+
+
+def _entries_fixtures() -> list[Path]:
+    return sorted((FIXTURES.parent / "stop_gate_wake").glob("*.json"))
+
+
+def test_wake_fixtures_exist_and_stay_small():
+    paths = _entries_fixtures()
+    assert len(paths) >= 2
+    for p in paths:
+        assert p.stat().st_size < 2048, f"{p.name} is over 2 KB"
+
+
+@pytest.mark.parametrize("path", _entries_fixtures(), ids=lambda p: p.stem)
+def test_wake_fixtures_block_a_borrowed_claim(path, tmp_path, monkeypatch, capsys):
+    fx = json.loads(path.read_text(encoding="utf-8"))
+    assert fx["expect"] == "block"
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text(
+        "".join(json.dumps(e) + "\n" for e in fx["entries"]), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({"transcript_path": str(transcript)}))
+    )
+    assert grove_hook.gate() == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "block"
 
 
 # ── edge cases ────────────────────────────────────────────────────────────
@@ -258,6 +369,114 @@ def test_plan_questions_quotes_and_negations_are_not_claims(
     assert (
         _run_gate(tmp_path, monkeypatch, capsys, [["operator"], ["text", text]]) == ""
     )
+
+
+# ── F1/F2: Loki's probes (612526C4) ──────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "CI: green",
+        "Everything passes now",
+        "All tests pass, right?",
+        "Merged — want the PR link?",
+        "**Done.**",
+        "## Done",
+        "Done ✅",
+        "Verified by rerunning the suite.",
+        "I can confirm all tests pass.",
+        "No regressions and all tests pass.",
+    ],
+)
+def test_loki_probe_blocks_with_no_tool_call(text, tmp_path, monkeypatch, capsys):
+    out = _run_gate(tmp_path, monkeypatch, capsys, [["operator"], ["text", text]])
+    assert json.loads(out)["decision"] == "block"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Is everything passing?",
+        "Did all tests pass, or did it fail?",
+        "Everything should pass once it lands.",
+        "Not everything passes yet.",
+        "Done with the cleanup first.",
+        "Verified by Sean.",
+        "CI: pending",
+        "No tests pass yet and I have not run them.",
+        "If all tests pass, should I merge?",
+    ],
+)
+def test_narrowed_exclusions_still_let_non_claims_through(
+    text, tmp_path, monkeypatch, capsys
+):
+    assert (
+        _run_gate(tmp_path, monkeypatch, capsys, [["operator"], ["text", text]]) == ""
+    )
+
+
+# ── citations: an id counts only when the record holds it ─────────────────
+
+
+def _cite_skeleton(result_text: str, claim: str) -> list[list[str]]:
+    return [
+        ["operator"],
+        ["tool_use", "Bash"],
+        ["tool_result", result_text],
+        ["text", "Ran it."],
+        ["operator"],
+        ["text", claim],
+    ]
+
+
+@pytest.mark.parametrize(
+    "result_text, claim",
+    [
+        ("task CZE3V9ZS completed", "All tests pass (Kart task CZE3V9ZS)."),
+        ("[419fb8d1] fix(hooks): the gate", "Merged as 419fb8d."),
+        ("opened pull/103 on origin", "Merged, PR #103."),
+        ("dispatch_id 08BA7DD9 accepted", "Verified, dispatch 08BA7DD9."),
+    ],
+)
+def test_a_cited_id_found_in_an_earlier_tool_result_passes(
+    result_text, claim, tmp_path, monkeypatch, capsys
+):
+    skeleton = _cite_skeleton(result_text, claim)
+    assert _run_gate(tmp_path, monkeypatch, capsys, skeleton) == ""
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "All tests pass (Kart task QX7M2K9P).",
+        "Merged as 9f3c2e1.",
+        "Merged, PR #999.",
+        "Verified, dispatch 77AB12CD.",
+        "All tests pass (CZE3V9ZS and QX7M2K9P).",
+    ],
+)
+def test_an_invented_id_blocks(claim, tmp_path, monkeypatch, capsys):
+    skeleton = _cite_skeleton(
+        "task CZE3V9ZS completed; commit 419fb8d1; pull/103", claim
+    )
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_an_id_only_in_the_models_own_prose_blocks(tmp_path, monkeypatch, capsys):
+    skeleton = [
+        ["operator"],
+        ["text", "Kart task QX7M2K9P finished."],
+        ["operator"],
+        ["text", "All tests pass (Kart task QX7M2K9P)."],
+    ]
+    out = _run_gate(tmp_path, monkeypatch, capsys, skeleton)
+    assert json.loads(out)["decision"] == "block"
+
+
+def test_ordinary_words_and_dates_are_not_receipt_ids():
+    assert grove_hook._cited_ids("VERIFIED and COMPLETE on 20261002") == []
 
 
 def test_second_stop_stays_advisory(tmp_path, monkeypatch, capsys):
