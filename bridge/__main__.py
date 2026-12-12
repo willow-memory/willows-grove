@@ -22,6 +22,14 @@ Usage:
   # Or via environment directly (e.g. systemd EnvironmentFile):
   GROVE_AS_TOKEN=... GROVE_HS_TOKEN=... python3 -m bridge ...
 
+Both listeners bind 127.0.0.1 by default. --grove-host (u2u) and --as-host
+(appservice), or GROVE_BRIDGE_GROVE_HOST / GROVE_BRIDGE_AS_HOST, name the
+interface to bind; LAN use needs an explicit interface address (one-box D8).
+Any host that resolves to a wildcard (0.0.0.0, ::, 0, 0x0, a name that resolves
+to one, ...) is refused at startup unless --allow-all-interfaces (env
+GROVE_BRIDGE_ALLOW_ALL_INTERFACES=true) is set, which logs a WARNING each start.
+An empty --grove-host / --as-host is refused, not defaulted.
+
 Then copy bridge/registration.yaml to your Synapse config dir and add it to
 homeserver.yaml under `app_service_config_files`.
 """
@@ -33,6 +41,9 @@ import os
 from pathlib import Path
 
 from .app import GroveMatrixBridge
+from .binds import BindRefused
+
+_TRUTHY = {"1", "true", "yes", "on"}
 
 logging.basicConfig(
     level=logging.INFO,
@@ -80,6 +91,25 @@ def main() -> None:
     p.add_argument(
         "--as-port", type=int, default=8560, help="AS HTTP server port (default 8560)"
     )
+    p.add_argument(
+        "--grove-host",
+        default=None,
+        help="interface the u2u listener binds (env GROVE_BRIDGE_GROVE_HOST; "
+        "default 127.0.0.1). LAN use needs an explicit interface address (D8).",
+    )
+    p.add_argument(
+        "--as-host",
+        default=None,
+        help="interface the AS HTTP server binds (env GROVE_BRIDGE_AS_HOST; "
+        "default 127.0.0.1)",
+    )
+    p.add_argument(
+        "--allow-all-interfaces",
+        action="store_true",
+        default=None,
+        help="accept 0.0.0.0 / :: for either host (env "
+        "GROVE_BRIDGE_ALLOW_ALL_INTERFACES=true); logs a WARNING on every start",
+    )
     p.add_argument("--data-dir", default="~/.willow/bridge", help="State directory")
     args = p.parse_args()
 
@@ -92,24 +122,48 @@ def main() -> None:
     as_token = _require_env("GROVE_AS_TOKEN")
     hs_token = _require_env("GROVE_HS_TOKEN")
 
+    # An explicitly passed flag wins even when empty: `--grove-host ""` reaches
+    # resolve_bind_host and is refused, never silently replaced by the env or
+    # the default. Only an absent flag falls through to the environment.
+    grove_host = (
+        args.grove_host
+        if args.grove_host is not None
+        else os.environ.get("GROVE_BRIDGE_GROVE_HOST")
+    )
+    as_host = (
+        args.as_host
+        if args.as_host is not None
+        else os.environ.get("GROVE_BRIDGE_AS_HOST")
+    )
+    allow_all = bool(args.allow_all_interfaces) or (
+        os.environ.get("GROVE_BRIDGE_ALLOW_ALL_INTERFACES", "").strip().lower()
+        in _TRUTHY
+    )
+
     data = Path(args.data_dir).expanduser()
     data.mkdir(parents=True, exist_ok=True)
 
-    bridge = GroveMatrixBridge(
-        homeserver=args.homeserver,
-        hs_name=args.hs_name,
-        as_token=as_token,
-        hs_token=hs_token,
-        grove_port=args.grove_port,
-        as_port=args.as_port,
-        identity_path=data / "identity.json",
-        store_path=data / "bridge.db",
-    )
+    try:
+        bridge = GroveMatrixBridge(
+            homeserver=args.homeserver,
+            hs_name=args.hs_name,
+            as_token=as_token,
+            hs_token=hs_token,
+            grove_port=args.grove_port,
+            as_port=args.as_port,
+            identity_path=data / "identity.json",
+            store_path=data / "bridge.db",
+            grove_host=grove_host,
+            as_host=as_host,
+            allow_all_interfaces=allow_all,
+        )
+    except BindRefused as exc:
+        raise SystemExit(f"Error: {exc}") from exc
 
     print("Grove ↔ Matrix bridge starting")
     print(f"  homeserver  → {args.homeserver}")
-    print(f"  AS server   → http://0.0.0.0:{args.as_port}")
-    print(f"  u2u port    → {args.grove_port}")
+    print(f"  AS server   → http://{bridge._as_host}:{args.as_port}")
+    print(f"  u2u         → {bridge._grove_host}:{args.grove_port}")
     print(f"  data dir    → {data}")
     print()
 
