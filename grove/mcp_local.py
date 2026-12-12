@@ -133,11 +133,11 @@ async def _lifespan(server: MCPServer) -> AsyncIterator[None]:
     yield
 
 
-# 8767, not 8765: willow-mcp --serve also defaults to 8765 (its server.py),
-# so the two MCP servers collided and only one could bind — a tunnel stood up
-# in front of "the MCP port" fronted whichever won the race. The fleet port
-# map is now explicit: 8765 willow-mcp MCP, 8766 the Grove desk page
-# (loopback ONLY, never fronted — D4), 8767 Grove MCP.
+# 8767, not 8765: willow-mcp --serve's code default also collided on 8765, and
+# a tunnel fronted whichever server won the race. Ratified port map
+# (2026-09-09): 8765 the Nestor UI (origin-bound browser key), 8766 the Grove
+# desk page (loopback ONLY, never fronted — D4), 8767 Grove MCP, 8768
+# willow-mcp serve.
 _PORT = int(os.getenv("GROVE_MCP_PORT", "8767"))
 
 
