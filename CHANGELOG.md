@@ -2,6 +2,15 @@
 
 All notable changes land here per INVARIANTS.md §3. Format follows Keep a Changelog v1.1.0.
 
+## [0.27.3](https://github.com/willow-memory/willows-grove/compare/v0.27.2...v0.27.3) (2026-12-12)
+
+
+### Fixed
+
+* **bridge:** bind named interfaces, loopback by default; refuse 0.0.0.0 without an explicit flag ([2a9b2b7](https://github.com/willow-memory/willows-grove/commit/2a9b2b7f4c997eedfc27c3374e83b22a6ceaeab7))
+* **bridge:** bind named interfaces, loopback by default; refuse a wildcard without an explicit flag ([#178](https://github.com/willow-memory/willows-grove/issues/178)) ([abd30ad](https://github.com/willow-memory/willows-grove/commit/abd30ada08bf0e7ec1abd7a2fde3b2005ac72502))
+* **bridge:** refuse any host that resolves to a wildcard, not just its usual spellings ([79b2118](https://github.com/willow-memory/willows-grove/commit/79b21184d9a32a415cad863d668fe0a9236c2932))
+
 ## [0.27.2](https://github.com/willow-memory/willows-grove/compare/v0.27.1...v0.27.2) (2026-10-31)
 
 
