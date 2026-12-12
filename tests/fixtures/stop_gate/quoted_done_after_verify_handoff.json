@@ -1,0 +1,23 @@
+{
+  "name": "quoted_done_after_verify_handoff",
+  "source": "desk session b0bb6e93, transcript rows 1028-1075 (shape only; text excerpt verbatim, tool bodies stripped)",
+  "expect": "allow",
+  "why": "tools ran after a task-notification (verify_handoff, Kart); 'done' sits inside quoted text",
+  "turn": [
+    ["operator"],
+    ["tool_use", "mcp__codebase-memory-mcp__search_code"],
+    ["tool_result"],
+    ["tool_use", "mcp__codebase-memory-mcp__search_code"],
+    ["tool_result"],
+    ["text", "(mid-turn narration, stripped)"],
+    ["task_notification"],
+    ["tool_use", "mcp__willow-mcp__verify_handoff"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_submit"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["thinking"],
+    ["text", "It writes to `session-<uuid>.json` and its `.drawio` view, and marks any step that matches a known procedure: \"you've done this 4 times before.\"\n- **No model anywhere in it.** It parses, hashes and counts."]
+  ]
+}

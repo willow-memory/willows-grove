@@ -4,6 +4,19 @@
 
 Invoked only via the bash launcher (hooks/grove-hook), which resolves a
 willow-capable interpreter first. See module docstring on the launcher.
+
+Known limit of the Stop gate (`gate`): it is a word-matching tripwire. It
+catches a closing turn that carries no tool call and states a success in one of
+the listed shapes, plus the cheap structural forms of such a claim (a subject
+with a colon or dash, a finished-verb used as a statement, "done with X",
+"verified by X", a pronoun in a split sentence). It does not chase paraphrase:
+"looks green to me" and "you'll be glad to hear tests pass" get through, and
+they are recorded as xfail tests so the leak is visible, not silent. A cited
+receipt (Kart task id, dispatch id, commit SHA, PR #N or pull/N) backs a claim
+only when that exact id is already in a tool_result of the transcript, which is
+a presence check, not a proof that the receipt shows what the sentence says.
+The real check, claims against the record, belongs to next-pile layer 5, at
+Rat's OUT door; this gate is not that check.
 """
 
 from __future__ import annotations
@@ -46,10 +59,177 @@ _NESTOR_STATUS_BOOT_LINE = {
     "installed_not_answering": "Nestor did not answer; unverified turn.",
 }
 
-#: Words that read as "I'm claiming the work is done." A turn that ends with
-#: one of these AND has no tool call this turn is what `gate` refuses on the
-#: first Stop invocation. Second-round (`stop_hook_active`) is advisory.
-_DONE_CLAIM_RE = re.compile(r"\b(all tests pass|done|complete)\b", re.IGNORECASE)
+#: Pieces the claim patterns are built from.
+_SUBJECTS = r"tests?|checks|build|suite|pytest|lint|ci|fix"
+_PASS_WORDS = r"pass|passes|passed|passing|green|works"
+_AUX = r"(?:are|is|now|all|has|have|been)\s+"
+#: "clean" alone is too common a word ("build clean images", "clean up").
+_CLEAN = r"clean\b(?!\s+(?:up|out|the|all|a|an|this|that|it|them|cache|build)\b)"
+#: "they pass the baton", "it works by hashing" are not claims.
+_PASS_OBJECT = (
+    r"the|a|an|it|them|through|to|over|along|on|into|data|args?|arguments?|flags?"
+)
+_WORKS_TAIL = r"by|like|as|with|on|for|when|if|because|in|at|through|against"
+_FINISHED = (
+    r"(?:committed|fixed|shipped|landed|pushed|merged)(?![\w-])"
+    r"(?!\s+(?:back|width|point|size|height|rate|price)\b)"
+)
+_VERIFIED_BY_RE = re.compile(r"\bverified\s+by\b(?P<who>[^.,;:\n]*)", re.I)
+
+#: Success CLAIMS, not words. A turn whose prose matches one of these AND has no
+#: tool call anywhere in the turn is what `gate` refuses on the first Stop
+#: invocation. Second-round (`stop_hook_active`) is advisory. Each pattern is
+#: applied per sentence, after code, quotes and questions are stripped, and a
+#: match is dropped when the clause before it hedges (plan words) or negates.
+_CLAIM_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # "all tests pass", "tests passed", "test passes", "tests are passing"
+    re.compile(
+        r"\b(?:all\s+)?tests?\s+(?:(?:are|is|now|all)\s+)*"
+        r"(?:pass|passes|passed|passing)\b",
+        re.I,
+    ),
+    # "everything passes now", "everything is green"
+    re.compile(
+        r"\beverything\s+(?:(?:is|are|now|all)\s+)*"
+        r"(?:pass|passes|passed|passing|green|works|working)\b",
+        re.I,
+    ),
+    # "all green", "CI is green", "CI green", "CI: green"
+    re.compile(
+        r"\b(?:all\s+green|ci\s*(?:[:\-–—]\s*|is\s+|'s\s+|now\s+)?green)\b", re.I
+    ),
+    # "42 passed", "1,203 passed"
+    re.compile(r"\b\d[\d,]*\s+passed\b", re.I),
+    # "verified"
+    re.compile(r"\bverified\b(?!\s+by\b)", re.I),
+    # "verified by <anyone>" is a claim too; only the operator, on the operator's
+    # own word in this turn, is exempt (see `_verified_by_is_exempt`)
+    _VERIFIED_BY_RE,
+    # "lint clean", "ruff is clean"
+    re.compile(r"\b(?:lint|ruff)\s+(?:is\s+)?clean\b", re.I),
+    # a named subject then a pass word, with a colon or dash or plain space:
+    # "tests: passing", "Build - green", "CI passed", "All checks passed",
+    # "The fix works", "suite is green". "clean" needs a colon/dash or a verb
+    # ("build is clean"), so "build clean images" is not a claim.
+    re.compile(
+        rf"\b(?:{_SUBJECTS})\s*[:\-–—]+\s*(?:{_PASS_WORDS})\b"
+        rf"|\b(?:{_SUBJECTS})\s*[:\-–—]+\s*{_CLEAN}"
+        rf"|\b(?:{_SUBJECTS})\s+(?:{_AUX})*(?:{_PASS_WORDS})\b"
+        rf"|\b(?:{_SUBJECTS})\s+(?:{_AUX})+{_CLEAN}",
+        re.I,
+    ),
+    # a split sentence: "I ran the suite. It passes." A pronoun subject and a
+    # pass word; the gate only fires when the turn has no tool call.
+    re.compile(
+        rf"(?:\b(?:it|they|everything)\s|\ball\s+of\s+(?:it|them)\s|\bit's\s)\s*"
+        rf"(?:(?:{_AUX})*(?:pass|passes|passed|passing)\b(?!\s+(?:{_PASS_OBJECT})\b)"
+        rf"|(?:{_AUX})*green\b"
+        rf"|(?:{_AUX})*works\b(?!\s+(?:{_WORKS_TAIL})\b)"
+        rf"|(?:{_AUX})+{_CLEAN})",
+        re.I,
+    ),
+    # "merged", "pushed" (not "pushed back")
+    re.compile(r"\b(?:merged|pushed)\b(?!\s+back\b)", re.I),
+    # finished-verbs used as statements, not as plan words or adjectives:
+    # "Committed.", "Fixed and pushed.", "and shipped", "I fixed it", "it landed",
+    # "it's been committed", "the bug is fixed". Plan words ("once it's
+    # committed") are dropped later by the hedge check, questions earlier.
+    re.compile(
+        rf"^[\s#*_•\-]*{_FINISHED}"
+        rf"|\b(?:and|then|&)\s+{_FINISHED}"
+        rf"|(?:^|\b(?:and|but|so|then)\s+)[\s*_]*(?:I|we|it|they|everything)(?:'ve|'s|'d)?\s+"
+        rf"(?:(?:have|has|had|just|now|already|been|is|was|are|were|all)\s+)*{_FINISHED}"
+        rf"|\b\w+\s+(?:is|are|was|were|has\s+been|have\s+been)\s+(?:(?:now|all|been)\s+)*"
+        rf"{_FINISHED}",
+        re.I,
+    ),
+    # "Done with the cleanup": a finished claim ("once I'm done with" is a plan
+    # word and the hedge check drops it)
+    re.compile(r"\bdone\s+with\b", re.I),
+    # a subject claimed finished: "X is done", "it's complete", "we're done",
+    # "I'm done". Not "done by hand", "complete enough", "done for the day":
+    # the lookahead drops a prepositional or qualifying tail.
+    re.compile(
+        r"(?:\b\w+\s+(?:is|are)|'s|'re|'m)\s+(?:now\s+|all\s+|fully\s+)?"
+        r"(?:done|complete|completed)\b"
+        r"(?!\s+(?:enough|for|by|every|when|once|if|before|after|in|at|on|to|with))",
+        re.I,
+    ),
+    # a sentence that opens with the claim itself: "Done.", "All done", "Complete:",
+    # and the same as a bare marker: "**Done.**", "## Done", "Done ✅"
+    re.compile(
+        r"^[\s#*_•-]*(?:all\s+)?(?:done|complete|completed)"
+        r"[\s*_.!✅✔✓☑️🎉]*(?:[:—–-]|$)",
+        re.I,
+    ),
+)
+
+#: Plan/condition words in the clause before a match: "before calling it done",
+#: "when the task is done", "make sure tests pass" are not claims. Modals that
+#: only soften a first-person report ("I can confirm all tests pass") are not
+#: here: the earlier false fires needed only these.
+_HEDGE_RE = re.compile(
+    r"\b(?:before|until|till|when|whenever|once|if|whether|unless|after|ensure|"
+    r"should|will|would|needs?\s+to|wants?\s+to|make\s+sure)\b|'ll\b",
+    re.I,
+)
+
+#: Negation in the clause before a match: "not merged", "wasn't verified".
+_NEGATION_RE = re.compile(r"\b(?:not|never|no|without|neither|nor)\b|n't\b", re.I)
+
+#: A conjunction ends a negation's reach: "No regressions and all tests pass"
+#: negates the regressions, not the pass.
+_CONJUNCTION_RE = re.compile(r"\b(?:and|but|or|so|then|yet)\b", re.I)
+
+#: A clause that opens with one of these is a question even before its "?".
+_QUESTION_OPENER_RE = re.compile(
+    r"^\W*(?:is|are|was|were|did|do|does|has|have|had|will|would|can|could|"
+    r"should|shall|may|what|why|how|when|where|who|which|whether|want|wanna)\b",
+    re.I,
+)
+
+#: Receipt ids a sentence can cite. A Kart task or dispatch id is eight
+#: upper-case alphanumerics holding a digit and a letter (so "VERIFIED" and
+#: "20261002" are not ids); a commit SHA is 7-40 lower-case hex with a digit;
+#: a PR is "PR #N" or "pull/N". A SHA is a whole hex token: a run next to a
+#: hyphen is part of something else (a UUID segment), not a commit.
+_ID_UPPER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8}(?![A-Za-z0-9])"
+)
+_ID_SHA_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}"
+    r"(?![A-Za-z0-9_-])"
+)
+_ID_PR_RE = re.compile(r"(?:\bPR\s*#|\bpull/)(\d+)(?!\w)", re.I)
+
+#: Inline code is protected, not stripped, until receipt ids have been read from
+#: it: "All tests pass (`79bff83`)." cites 79bff83. The span is wrapped in
+#: marker characters and its sentence punctuation hidden so it cannot split a
+#: sentence; `_plain` then removes it for claim matching.
+_INLINE_CODE_RE = re.compile(r"`([^`\n]*)`")
+_CODE_OPEN, _CODE_STOP, _CODE_CLOSE = "\x01", "\x02", "\x03"
+_PROTECTED_CODE_RE = re.compile(f"{_CODE_OPEN}[^{_CODE_CLOSE}]*{_CODE_CLOSE}")
+
+#: Spans that are not the assistant's own first-person claim: fenced code,
+#: quoted text (straight and curly), blockquote lines. (Inline code is handled
+#: by `_protect_inline_code`.)
+_NON_CLAIM_SPANS = (
+    re.compile(r"```.*?```", re.S),
+    re.compile(r'"[^"\n]*"'),
+    re.compile("“[^”\n]*”"),
+    re.compile(r"^\s*>.*$", re.M),
+)
+
+#: A user entry that opens with one of these is not the operator talking, for
+#: transcripts that carry no `origin` field to say so.
+_NON_OPERATOR_PREFIXES = (
+    "<task-notification",
+    "<system-reminder",
+    "Stop hook feedback",
+    "[Request interrupted",
+    "<command-",
+    "<local-command",
+)
 
 #: Byte-stable reinject lines. Fourth line closes the Cursor gap that
 #: `codebase-memory-mcp install` already fills for Claude/Codex (SessionStart
@@ -787,20 +967,240 @@ def _turn_content_blocks(entry: dict) -> list:
     return []
 
 
-def _last_assistant_turn(transcript_path: Path) -> dict | None:
-    """Return the last assistant entry in the transcript, or None if no
-    assistant entry exists / the file is unreadable."""
-    last = None
+def _entry_role(entry: dict) -> str | None:
+    """`assistant` / `user` for a transcript entry, accepting both the
+    `type` and the flat `role` spelling."""
+    for key in ("type", "role"):
+        if entry.get(key) in ("assistant", "user"):
+            return entry[key]
+    return None
+
+
+#: A compaction summary or a cross-machine resume is the harness talking, never
+#: the operator, whatever fields the entry carries.
+_COMPACTION_PREFIXES = ("This session is being continued",)
+
+
+def _user_text(entry: dict) -> str | None:
+    """The text of a user entry that carries text and no tool_result; None for
+    anything else (tool results, assistant entries, empty entries)."""
+    if _entry_role(entry) != "user":
+        return None
+    blocks = [b for b in _turn_content_blocks(entry) if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    texts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+    return texts[0] if texts else None
+
+
+def _is_compaction_summary(entry: dict) -> bool:
+    text = _user_text(entry)
+    return bool(entry.get("isCompactSummary")) or (
+        text is not None and text.lstrip().startswith(_COMPACTION_PREFIXES)
+    )
+
+
+def _is_operator_message(entry: dict) -> bool:
+    """True only for a real operator message: a user entry with text, no
+    tool_result, not meta (hook feedback, resume), not a compaction summary and
+    not a task notification. When the entry carries `origin`,
+    `origin.kind == "human"` decides; otherwise the text prefix does."""
+    if entry.get("isMeta") or entry.get("isSidechain"):
+        return False
+    text = _user_text(entry)
+    if text is None or _is_compaction_summary(entry):
+        return False
+    origin = entry.get("origin")
+    if isinstance(origin, dict):
+        return origin.get("kind") == "human"
+    return not text.lstrip().startswith(_NON_OPERATOR_PREFIXES)
+
+
+def _is_turn_boundary(entry: dict) -> bool:
+    """True when `entry` starts a new turn: an operator message, or any other
+    user text that is not a tool result and not a tool's own attachment (a
+    background-task wake, an `isMeta` resume, a compaction summary, hook
+    feedback). Tool calls before such a boundary belong to the earlier turn."""
+    if entry.get("isSidechain"):
+        return False
+    if _is_operator_message(entry):
+        return True
+    if _user_text(entry) is None:
+        return False
+    if entry.get("sourceToolUseID") or entry.get("sourceToolAssistantUUID"):
+        return False
+    origin = entry.get("origin")
+    return (
+        bool(entry.get("isMeta"))
+        or _is_compaction_summary(entry)
+        or (isinstance(origin, dict) and origin.get("kind") != "human")
+        or _user_text(entry).lstrip().startswith("<task-notification")
+    )
+
+
+def _tool_result_text(block: dict) -> str:
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            b.get("text", "")
+            for b in content
+            if isinstance(b, dict) and isinstance(b.get("text"), str)
+        )
+    return ""
+
+
+def _read_turn(transcript_path: Path) -> tuple[list[dict], str, str]:
+    """The assistant entries of the current turn (since the last turn boundary),
+    the text of every tool_result in the whole transcript (the record a cited
+    receipt id is checked against), and the operator's own words that opened
+    this turn ("" when the boundary was not the operator). Claude Code writes
+    one content block per assistant entry, so the turn is the whole span, not
+    the last entry: tool_use and the closing text live in different entries."""
+    turn: list[dict] = []
+    record: list[str] = []
+    operator_text = ""
     for entry in _iter_transcript(transcript_path):
-        if entry.get("type") == "assistant" or entry.get("role") == "assistant":
-            last = entry
-    return last
+        if _is_turn_boundary(entry):
+            turn = []
+            operator_text = (
+                (_user_text(entry) or "") if _is_operator_message(entry) else ""
+            )
+        elif _entry_role(entry) == "assistant" and not entry.get("isSidechain"):
+            turn.append(entry)
+        elif _entry_role(entry) == "user":
+            for b in _turn_content_blocks(entry):
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    record.append(_tool_result_text(b))
+    return turn, "\n".join(record), operator_text
+
+
+def _current_turn(transcript_path: Path) -> list[dict]:
+    """The assistant entries since the last turn boundary."""
+    return _read_turn(transcript_path)[0]
+
+
+def _protect_inline_code(text: str) -> str:
+    return _INLINE_CODE_RE.sub(
+        lambda m: _CODE_OPEN + re.sub(r"[.!?]", _CODE_STOP, m.group(1)) + _CODE_CLOSE,
+        text,
+    )
+
+
+def _plain(piece: str) -> str:
+    """`piece` with its inline-code spans removed: what claim matching reads."""
+    return _PROTECTED_CODE_RE.sub(" ", piece)
+
+
+def _ids_view(piece: str) -> str:
+    """`piece` with inline-code spans opened up: what receipt-id reading sees,
+    before any code stripping."""
+    return (
+        piece.replace(_CODE_OPEN, " ")
+        .replace(_CODE_CLOSE, " ")
+        .replace(_CODE_STOP, ".")
+    )
+
+
+def _claim_sentences(text: str) -> list[str]:
+    """Pieces of `text` that could carry the assistant's own claim: code,
+    quotes and blockquotes removed, questions dropped. A question does not void
+    a claim stated before it in the same sentence ("All tests pass, right?"):
+    the sentence is cut into clauses and only the question clauses go. Inline
+    code stays in the pieces as a protected span (see `_plain`, `_ids_view`)."""
+    text = _NON_CLAIM_SPANS[0].sub(" ", text)  # fenced code first
+    text = _protect_inline_code(text)
+    for span in _NON_CLAIM_SPANS[1:]:
+        text = span.sub(" ", text)
+    out: list[str] = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if not sentence.rstrip(" *_)\"'").endswith("?"):
+            out.append(sentence)
+            continue
+        clauses = re.split(r"\s*(?:[,;]|—|–|\s-\s)\s*", sentence)
+        for clause in clauses[:-1]:
+            if clause.strip() and not _QUESTION_OPENER_RE.match(clause):
+                out.append(clause.strip())
+    return out
+
+
+def _id_in_record(kind: str, value: str, record: str) -> bool:
+    if kind == "pr":
+        # `#N` as a word (not `#5a5a5a`, not `&#5;`) or `pull/N`, nothing else
+        return bool(re.search(rf"(?<![\w&])#{value}(?!\w)|pull/{value}(?!\w)", record))
+    if kind == "sha":
+        # a whole hex token on both sides; one must be a prefix of the other
+        return any(
+            t.startswith(value) or value.startswith(t)
+            for t in _ID_SHA_RE.findall(record)
+        )
+    return bool(
+        re.search(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])", record)
+    )
+
+
+def _cited_ids(sentence: str) -> list[tuple[str, str]]:
+    ids = [("pr", m) for m in _ID_PR_RE.findall(sentence)]
+    ids += [("sha", m) for m in _ID_SHA_RE.findall(sentence)]
+    ids += [("id", m) for m in _ID_UPPER_RE.findall(sentence)]
+    return ids
+
+
+_OPERATOR_NAME_RE = re.compile(
+    r"(?:sean(?:[\s-]+campbell)?|the\s+operator|operator|you)", re.I
+)
+_OPERATOR_SAYS_RE = re.compile(
+    r"\b(?:verified|verify|checked|confirmed|tested|ran\s+it)\b", re.I
+)
+
+
+def _verified_by_is_exempt(who: str, operator_text: str) -> bool:
+    """ "Verified by <who>" is not the assistant's claim only when <who> is the
+    operator and the operator's own message in this turn says so."""
+    return bool(
+        _OPERATOR_NAME_RE.fullmatch(who.strip())
+        and _OPERATOR_SAYS_RE.search(operator_text or "")
+    )
+
+
+def _has_success_claim(
+    text: str, record: str | None = None, operator_text: str = ""
+) -> bool:
+    """True when `text` claims a checkable success: a `_CLAIM_PATTERNS` match
+    whose preceding clause neither hedges nor negates. With `record` (the
+    transcript's tool_result text) a sentence that cites receipt ids passes
+    only when every cited id is in the record; an invented id does not back it.
+    Ids are read before inline code is stripped. `operator_text` is what the
+    operator said at the start of the turn (see `_verified_by_is_exempt`)."""
+    for raw in _claim_sentences(text):
+        sentence = _plain(raw)
+        cited = _cited_ids(_ids_view(raw))
+        if cited and all(_id_in_record(k, v, record or "") for k, v in cited):
+            continue
+        for pattern in _CLAIM_PATTERNS:
+            for m in pattern.finditer(sentence):
+                if pattern is _VERIFIED_BY_RE and _verified_by_is_exempt(
+                    m.group("who"), operator_text
+                ):
+                    continue
+                clause = re.split(r"[,;:—]|\s-\s", sentence[: m.start()])[-1]
+                if _HEDGE_RE.search(clause):
+                    continue
+                if _NEGATION_RE.search(_CONJUNCTION_RE.split(clause)[-1]):
+                    continue
+                return True
+    return False
 
 
 def gate() -> int:
-    """Stop-event gate: refuse a turn claiming done with no tool call this turn.
-    Block once (first Stop of a turn); advisory on `stop_hook_active` (second
-    and subsequent) so the flow can complete after Claude sees the block."""
+    """Stop-event gate: refuse a turn that claims success with no tool call
+    anywhere in the turn (everything since the last operator message). Block
+    once (first Stop of a turn); advisory on `stop_hook_active` (second and
+    subsequent) so the flow can complete after Claude sees the block."""
     payload = _read_hook_stdin()
 
     if payload.get("stop_hook_active"):
@@ -816,11 +1216,11 @@ def gate() -> int:
     if not transcript_path_str:
         return 0
 
-    turn = _last_assistant_turn(Path(transcript_path_str))
+    turn, record, operator_text = _read_turn(Path(transcript_path_str))
     if not turn:
         return 0
 
-    blocks = _turn_content_blocks(turn)
+    blocks = [b for entry in turn for b in _turn_content_blocks(entry)]
     text = "\n".join(
         b.get("text", "")
         for b in blocks
@@ -830,12 +1230,16 @@ def gate() -> int:
         b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"
     ]
 
-    if _DONE_CLAIM_RE.search(text) and not tool_calls:
+    if _has_success_claim(text, record, operator_text) and not tool_calls:
         reason = (
-            "grove gate: this turn reads 'all tests pass' / 'done' / 'complete' "
-            "but has no tool call in the same turn. Run the check first, or cite "
-            "the artifact that shows it passed. Second Stop invocation "
-            "(stop_hook_active) will not block."
+            "grove gate: this turn claims a success ('tests pass' / 'verified' / "
+            "'merged' / 'X is done') but has no tool call anywhere in the turn "
+            "(since the last operator message, task wake or resume). Run the "
+            "check first, or cite the artifact that shows it, exactly as it "
+            "already appears in a tool result in this transcript: a Kart task "
+            "id or dispatch id (8 upper-case characters), a commit SHA (7-40 "
+            "hex characters, as a whole token), 'PR #N' or 'pull/N'. Second "
+            "Stop invocation (stop_hook_active) will not block."
         )
         # Structured Stop hook response: `decision: block` + `reason` shows the
         # reason back to Claude, which retries. Same shape willow-mcp's stop

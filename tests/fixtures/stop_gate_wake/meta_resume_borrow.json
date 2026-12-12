@@ -1,0 +1,17 @@
+{
+  "name": "meta_resume_borrow",
+  "source": "willow-mcp session 633117fe, transcript rows 810-814 (shape only; no tool bodies, claim text synthetic)",
+  "expect": "block",
+  "why": "the tool call sits before an isMeta cross-machine resume, so the claim after it is a turn of its own with no tool call",
+  "entries": [
+    {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": [{"type": "text", "text": "operator words"}]}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "mcp__github__add_issue_comment", "input": {}}]}},
+    {"type": "user", "promptId": "p1", "sourceToolAssistantUUID": "u1", "message": {"role": "user", "content": [{"type": "tool_result", "content": ""}]}},
+    {"type": "attachment", "attachment": {"type": "total_tokens_reminder"}},
+    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Posted."}]}},
+    {"type": "system", "subtype": "stop_hook_summary"},
+    {"type": "user", "isMeta": true, "promptId": "p2", "message": {"role": "user", "content": "This session is being continued from another machine. Application state..."}},
+    {"type": "system", "subtype": "informational", "isMeta": false},
+    {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "All tests pass."}]}}
+  ]
+}

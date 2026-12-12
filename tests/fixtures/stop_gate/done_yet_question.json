@@ -1,0 +1,20 @@
+{
+  "name": "done_yet_question",
+  "source": "desk session b0bb6e93, transcript rows 1666-1702 (shape only; text excerpt verbatim, tool bodies stripped)",
+  "expect": "allow",
+  "why": "turn made Kart calls; 'done yet?' is a quoted question and 'when the task is done' is a condition",
+  "turn": [
+    ["operator"],
+    ["tool_use", "mcp__willow-mcp__task_submit"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["text", "**1. Half of everything is asking \"done yet?\"**\n\nThe model choosing to check over and over, when the system should just tell it when the task is done. Want me to propose the wait verb as a willow-mcp bite?"]
+  ]
+}

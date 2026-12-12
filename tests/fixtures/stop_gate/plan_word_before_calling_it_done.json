@@ -1,0 +1,25 @@
+{
+  "name": "plan_word_before_calling_it_done",
+  "source": "desk session b0bb6e93, transcript rows 407-451 (shape only; text excerpt verbatim, tool bodies stripped)",
+  "expect": "allow",
+  "why": "turn made many tool calls AND 'done' is a plan word",
+  "turn": [
+    ["operator"],
+    ["thinking"],
+    ["tool_use", "Read"],
+    ["tool_result"],
+    ["tool_use", "Read"],
+    ["tool_result"],
+    ["tool_use", "ToolSearch"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__dispatch_list"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__dispatch_send"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__dispatch_send"],
+    ["tool_result"],
+    ["tool_use", "Agent"],
+    ["tool_result"],
+    ["text", "Phase 6.\n\nWhen Hanuman hands off, I'll read the receipts and send the head to an Opus audit before calling it done."]
+  ]
+}

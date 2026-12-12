@@ -1,0 +1,22 @@
+{
+  "name": "done_by_hand",
+  "source": "desk session b0bb6e93, transcript rows 1609-1654 (shape only; text excerpt verbatim, tool bodies stripped)",
+  "expect": "allow",
+  "why": "turn made Write/Kart calls; 'done by hand' describes a procedure",
+  "turn": [
+    ["operator"],
+    ["tool_use", "AskUserQuestion"],
+    ["tool_result"],
+    ["tool_use", "Write"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_submit"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["tool_use", "mcp__willow-mcp__task_status"],
+    ["tool_result"],
+    ["text", "3. **The audit loop is done by hand every time.** `verify_handoff → dispatch_send → Agent` appeared 5 times in 2 sessions."]
+  ]
+}
