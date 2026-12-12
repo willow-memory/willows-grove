@@ -144,7 +144,12 @@ def test_every_wildcard_spelling_is_refused_naming_the_key(tmp_path, key, host):
     with pytest.raises(BindRefused) as exc:
         _make(tmp_path, **{key: host})
     assert key in str(exc.value)
-    assert "every interface" in str(exc.value)
+    # Windows' resolver doesn't read the inet_aton shorthands ("0", "0x0",
+    # "0.0"): there they don't resolve, and are refused as unprovable instead.
+    assert "every interface" in str(exc.value) or (
+        "does not resolve" in str(exc.value)
+        and "cannot prove it is not a wildcard" in str(exc.value)
+    )
 
 
 @pytest.mark.parametrize("host", ["*", "", "  ", "[]"])
