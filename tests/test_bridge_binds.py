@@ -220,7 +220,22 @@ def test_unresolvable_host_is_refused_loudly_naming_the_key(tmp_path, monkeypatc
     assert "does not resolve" in str(exc.value)
 
 
-@pytest.mark.parametrize("host", ["0", "0x0", "000.0.0.0", "::", "[::]"])
+_NO_SHORTHAND = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows' resolver doesn't read inet_aton shorthands; refused there as unresolvable",
+)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param("0", marks=_NO_SHORTHAND),
+        pytest.param("0x0", marks=_NO_SHORTHAND),
+        pytest.param("000.0.0.0", marks=_NO_SHORTHAND),
+        "::",
+        "[::]",
+    ],
+)
 def test_flag_is_the_only_way_past_the_check(tmp_path, monkeypatch, caplog, host):
     monkeypatch.setattr(bridge_app, "_resolve_local_ip", lambda: "127.0.0.1")
     with caplog.at_level(logging.WARNING, logger="bridge.binds"):
